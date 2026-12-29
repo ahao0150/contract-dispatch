@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>契约审批</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --text: #1c2430;
+      --muted: #5b6775;
+      --line: #d7dee7;
+      --accent: #2f6f9f;
+      --ok: #2f8f6b;
+      --bad: #b42318;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151a21;
+        --card: #1d242e;
+        --text: #e8edf3;
+        --muted: #9aa7b5;
+        --line: #314050;
+        --accent: #7eb0d6;
+        --ok: #5dbe97;
+        --bad: #f97066;
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 ui-sans-serif, system-ui, sans-serif; }
+    body.standalone { padding: 16px; }
+    body.standalone #card { max-width: 720px; margin: 0 auto; }
+    #card {
+      display: flex; flex-direction: column; gap: 10px;
+      padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+    }
+    h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .muted { color: var(--muted); }
+    .path { overflow-wrap: anywhere; }
+    pre {
+      margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap;
+      padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line);
+    }
+    .worker { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+    label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
+    select {
+      width: 100%; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+      background: var(--bg); color: var(--text); font: inherit;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      appearance: none; border-radius: 8px; padding: 7px 12px; font: inherit; cursor: pointer; background: transparent;
+    }
+    button.primary { border: 1px solid var(--accent); color: var(--accent); font-weight: 600; }
+    button.secondary { border: 1px solid var(--line); color: var(--text); }
+    button:disabled, select:disabled { opacity: 0.55; cursor: default; }
+    .status { margin: 0; }
+    .error { color: var(--bad); }
+    .ok { color: var(--ok); }
+  </style>
+</head>
+<body>
+  <div id="card">
+    <h1>契约审批</h1>
+    <p class="muted path" id="path">等待契约数据…</p>
+    <pre id="preview"></pre>
+    <p class="muted" id="hint">AI 推荐已预填；可改每个写作者的模型和思考等级。点“同意并派发”后才会启动。</p>
+    <div id="workers"></div>
+    <p class="status muted" id="status">请确认契约、分工和模型选择。</p>
+    <div class="row" id="actions">
+      <button class="primary" id="approve" type="button" disabled>同意并派发</button>
+      <button class="secondary" id="reject" type="button" disabled>拒绝</button>
+    </div>
+  </div>
+  <script>
+    const pending = new Map();
+    let nextId = 1;
+    let payload = null;
+    let decided = false;
+
+    function send(method, params) {
+      const id = nextId++;
+      window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+      return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    }
+
+    function notify(method, params) {
+      window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+    }
+
+    function resize() {
+      const height = Math.ceil(document.getElementById("card").getBoundingClientRect().height + 8);
+      notify("ui/notifications/size-changed", { height });
+    }
+
+    function setStatus(text, kind) {
+      const el = document.getElementById("status");
+      el.textContent = text;
+      el.className = "status " + (kind || "muted");
+      resize();
+    }
+
+    function routesOf(data) {
+      return Array.isArray(data.routes) && data.routes.length
+        ? data.routes
+        : [{ model: "inherit", label: "跟随主会话", efforts: [], defaultEffort: "" }];
+    }
+
+    function routeByModel(routes, model) {
+      return routes.find((route) => route.model === model) || routes[0];
+    }
+
+    function fillEfforts(select, route, effort) {
+      select.replaceChildren();
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = route.defaultEffort ? "默认（" + route.defaultEffort + "）" : "默认（模型默认）";
+      select.append(empty);
+      for (const item of route.efforts || []) {
+        const option = document.createElement("option");
+        option.value = item;
+        option.textContent = item;
+        select.append(option);
+      }
+      select.value = effort && (route.efforts || []).includes(effort) ? effort : "";
+      select.disabled = decided || !(route.efforts || []).length;
+    }
+
+    function currentSelections() {
+      return (payload.workers || []).map((worker) => {
+        const model = document.getElementById("model-" + worker.name);
+        const effort = document.getElementById("effort-" + worker.name);
+        return {
+          name: worker.name,
+          model: model ? model.value : ((worker.recommended && worker.recommended.model) || "inherit"),
+          effort: effort ? effort.value : "",
+        };
+      });
+    }
+
+    function render(data) {
+      payload = data || {};
+      const routes = routesOf(payload);
+      document.getElementById("path").textContent = payload.contractPath || "";
+      document.getElementById("preview").textContent = payload.contractPreview || "";
+      const box = document.getElementById("workers");
+      box.replaceChildren();
+      const recorded = Array.isArray(payload.selections) ? payload.selections : [];
+      for (const worker of payload.workers || []) {
+        const saved = recorded.find((item) => item.name === worker.name);
+        const recommended = worker.recommended || {};
+        const modelValue = (saved && saved.model) || recommended.model || routes[0].model;
+        const effortValue = (saved && saved.effort) || recommended.effort || "";
+        const route = routeByModel(routes, modelValue);
+        const item = document.createElement("div");
+        item.className = "worker";
+        const title = document.createElement("strong");
+        title.textContent = worker.name || "";
+        const desc = document.createElement("div");
+        desc.className = "muted";
+        desc.textContent = [worker.description, worker.files].filter(Boolean).join(" · ");
+        const rec = document.createElement("div");
+        rec.className = "muted";
+        rec.textContent = "AI 推荐：" + (recommended.model || "inherit") + (recommended.effort ? " · " + recommended.effort : "");
+        const grid = document.createElement("div");
+        grid.className = "grid";
+        const modelLabel = document.createElement("label");
+        modelLabel.textContent = "模型";
+        const modelSelect = document.createElement("select");
+        modelSelect.id = "model-" + worker.name;
+        for (const optionRoute of routes) {
+          const option = document.createElement("option");
+          option.value = optionRoute.model;
+          option.textContent = optionRoute.label && optionRoute.label !== optionRoute.model
+            ? optionRoute.model + " — " + optionRoute.label
+            : optionRoute.model;
+          modelSelect.append(option);
+        }
+        modelSelect.value = route.model;
+        const effortLabel = document.createElement("label");
+        effortLabel.textContent = "思考等级";
+        const effortSelect = document.createElement("select");
+        effortSelect.id = "effort-" + worker.name;
+        fillEfforts(effortSelect, route, effortValue);
+        modelSelect.addEventListener("change", () => {
+          fillEfforts(effortSelect, routeByModel(routes, modelSelect.value), "");
+          resize();
+        });
+        modelLabel.append(modelSelect);
+        effortLabel.append(effortSelect);
+        grid.append(modelLabel, effortLabel);
+        item.append(title, desc, rec, grid);
+        box.append(item);
+      }
+      const locked = payload.approved === true || payload.approved === false;
+      decided = locked;
+      document.getElementById("actions").hidden = locked;
+      document.getElementById("hint").hidden = locked;
+      document.getElementById("approve").disabled = locked;
+      document.getElementById("reject").disabled = locked;
+      for (const select of box.querySelectorAll("select")) select.disabled = locked || select.disabled;
+      if (payload.approved === true) {
+        const actual = recorded.map((item) => item.name + " → " + (item.slug || item.model) + (item.effort ? " · " + item.effort : "")).join("；");
+        setStatus("已批准。" + (actual ? " 实际选择：" + actual : " 主代理可以派发写作者。"), "ok");
+      } else if (payload.approved === false) {
+        setStatus("已拒绝。不会派发写作者。", "error");
+      } else {
+        setStatus("请确认契约、分工和模型选择。");
+      }
+      resize();
+    }
+
+    function storageKey() {
+      return pageToken ? "contract-dispatch:" + pageToken : "";
+    }
+
+    function rememberDecision(data) {
+      const key = storageKey();
+      if (!key || !data || typeof data.approved !== "boolean") return;
+      try { localStorage.setItem(key, JSON.stringify(data)); } catch {}
+    }
+
+    function recalledDecision() {
+      const key = storageKey();
+      if (!key) return null;
+      try {
+        const saved = JSON.parse(localStorage.getItem(key) || "null");
+        return saved && typeof saved.approved === "boolean" ? saved : null;
+      } catch {
+        return null;
+      }
+    }
+
+    async function restoreSavedDecision(data) {
+      const merged = { ...(data || {}) };
+      if (typeof merged.approved === "boolean") {
+        rememberDecision(merged);
+        return merged;
+      }
+      if (!standalone && merged.contractPath) {
+        try {
+          const result = await send("tools/call", {
+            name: "read_contract_decision",
+            arguments: {
+              contractPath: merged.contractPath,
+              workspaceRoot: merged.workspaceRoot,
+            },
+          });
+          const saved = (result && result.structuredContent) || {};
+          if (typeof saved.approved === "boolean") {
+            return {
+              ...merged,
+              approved: saved.approved,
+              selections: Array.isArray(saved.selections) ? saved.selections : merged.selections,
+              decidedAt: saved.decidedAt,
+              source: saved.source,
+            };
+          }
+        } catch {}
+      }
+      const local = recalledDecision();
+      if (!local) return merged;
+      return {
+        ...merged,
+        approved: local.approved,
+        selections: Array.isArray(local.selections) ? local.selections : merged.selections,
+        decidedAt: local.decidedAt,
+        source: local.source,
+      };
+    }
+
+    const pageToken = new URLSearchParams(location.search).get("token") || "";
+    const standalone = Boolean(pageToken);
+    if (standalone) document.body.classList.add("standalone");
+
+    async function decide(approved) {
+      if (decided || !payload) return;
+      decided = true;
+      document.getElementById("approve").disabled = true;
+      document.getElementById("reject").disabled = true;
+      for (const select of document.querySelectorAll("#workers select")) select.disabled = true;
+      setStatus(approved ? "正在记录批准…" : "正在记录拒绝…");
+      try {
+        const selections = currentSelections();
+        let saved = {};
+        if (standalone) {
+          const response = await fetch("/api/decide", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              token: pageToken,
+              approved,
+              workers: (payload.workers || []).map((worker) => worker.name),
+              selections,
+            }),
+          });
+          saved = await response.json();
+          if (!response.ok || saved.error) throw new Error(saved.error || "记录失败");
+        } else {
+          const result = await send("tools/call", {
+            name: "record_contract_decision",
+            arguments: {
+              contractPath: payload.contractPath,
+              workspaceRoot: payload.workspaceRoot,
+              approved,
+              workers: (payload.workers || []).map((worker) => worker.name),
+              selections,
+            },
+          });
+          if (result && result.isError) throw new Error((result.content && result.content[0] && result.content[0].text) || "记录失败");
+          saved = (result && result.structuredContent) || {};
+        }
+        payload = {
+          ...payload,
+          approved: typeof saved.approved === "boolean" ? saved.approved : approved,
+          selections: Array.isArray(saved.selections) ? saved.selections : selections,
+          decidedAt: saved.decidedAt,
+          source: saved.source,
+        };
+        rememberDecision(payload);
+        document.getElementById("actions").hidden = true;
+        document.getElementById("hint").hidden = true;
+        if (payload.approved) {
+          const actual = (saved.selections || selections).map((item) => item.name + " → " + (item.slug || item.model) + (item.effort ? " · " + item.effort : "")).join("；");
+          setStatus("已批准。实际选择：" + actual + "。可以回到对话继续。", "ok");
+          if (!standalone) {
+            await send("ui/message", {
+              role: "user",
+              content: [{ type: "text", text: "我已批准契约 " + payload.contractPath + "。请按审批文件中的 selections 启动 contract-worker：" + actual }],
+            });
+          }
+        } else {
+          setStatus("已拒绝。不会派发写作者。可以回到对话。", "error");
+          if (!standalone) {
+            await send("ui/message", {
+              role: "user",
+              content: [{ type: "text", text: "我拒绝了契约 " + payload.contractPath + "。不要派发写作者。" }],
+            });
+          }
+        }
+      } catch (error) {
+        decided = false;
+        document.getElementById("approve").disabled = false;
+        document.getElementById("reject").disabled = false;
+        for (const select of document.querySelectorAll("#workers select")) select.disabled = false;
+        setStatus(String(error && error.message ? error.message : error), "error");
+      }
+    }
+
+    window.addEventListener("message", (event) => {
+      const message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.id && pending.has(message.id)) {
+        const waiter = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) waiter.reject(new Error(message.error.message || "host error"));
+        else waiter.resolve(message.result);
+        return;
+      }
+      if (message.method === "ui/notifications/tool-result") {
+        const result = message.params || {};
+        restoreSavedDecision(result.structuredContent || {}).then(render);
+      }
+      if (message.method === "ui/notifications/tool-input") {
+        const args = (message.params && message.params.arguments) || {};
+        if (!payload) restoreSavedDecision(args).then(render);
+      }
+    });
+
+    document.getElementById("approve").addEventListener("click", () => decide(true));
+    document.getElementById("reject").addEventListener("click", () => decide(false));
+
+    if (standalone) {
+      fetch("/api/session?token=" + encodeURIComponent(pageToken))
+        .then((response) => response.json().then((data) => ({ ok: response.ok, data })))
+        .then(({ ok, data }) => {
+          if (!ok) {
+            const local = recalledDecision();
+            if (local) {
+              render(local);
+              return;
+            }
+            throw new Error((data && data.error) || "无法加载审批卡");
+          }
+          return restoreSavedDecision(data).then(render);
+        })
+        .catch((error) => {
+          document.getElementById("approve").disabled = true;
+          document.getElementById("reject").disabled = true;
+          setStatus(String(error.message || error), "error");
+        });
+    } else {
+      send("ui/initialize", {
+        appInfo: { name: "contract-dispatch-card", version: "0.4.1" },
+        appCapabilities: { availableDisplayModes: ["inline"] },
+        protocolVersion: "2026-01-26",
+      }).then(() => {
+        notify("ui/notifications/initialized", {});
+        resize();
+      }).catch((error) => setStatus(String(error.message || error), "error"));
+    }
+  </script>
+</body>
+</html>

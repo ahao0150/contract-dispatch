@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Contract dispatch">
+  <rect x="6" y="5.5" width="15" height="25" rx="2.2" fill="#eef2f6" stroke="#3d6f9c" stroke-width="1.6"/>
+  <path d="M9.4 11.2h8.2M9.4 15.1h8.2M9.4 19h6.1" fill="none" stroke="#4b5d70" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M9.6 24.6l1.8 1.8 3.4-3.6" fill="none" stroke="#2f8f6b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="27.2" cy="12.2" r="2.4" fill="#4f8fbf"/>
+  <circle cx="27.2" cy="18" r="2.4" fill="#3ea37a"/>
+  <circle cx="27.2" cy="23.8" r="2.4" fill="#c7923a"/>
+  <path d="M21.2 12.2h3.4M21.2 18h3.4M21.2 23.8h3.4" fill="none" stroke="#7b8b9a" stroke-width="1.4" stroke-linecap="round"/>
+</svg>

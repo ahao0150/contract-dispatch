@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "subagentStart": [
+      {
+        "command": "node ./scripts/gate-contract-worker.mjs",
+        "matcher": "contract-worker",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ]
+  }
+}

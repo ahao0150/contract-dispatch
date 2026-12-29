@@ -1,0 +1,22 @@
+{
+  "name": "contract-dispatch",
+  "version": "0.4.1",
+  "description": "Contract-first parallel work for Grok Build: write a contract, show an inline approval card with per-worker model and reasoning effort, then dispatch isolated contract-worker subagents.",
+  "author": {
+    "name": "ahao0150"
+  },
+  "license": "MIT",
+  "keywords": [
+    "contract",
+    "subagents",
+    "approval",
+    "parallel",
+    "mcp-apps"
+  ],
+  "logo": "assets/logo.svg",
+  "skills": "./skills/",
+  "agents": "./agents/",
+  "commands": "./commands/",
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./mcp.json"
+}
